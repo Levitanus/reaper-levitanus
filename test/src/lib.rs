@@ -1,10 +1,8 @@
 use rea_rs::PluginContext;
 use rea_rs_macros::reaper_extension_plugin;
 use rea_rs_test::*;
-use std::error::Error;
-
 #[reaper_extension_plugin]
-fn test_extension(context: PluginContext) -> Result<(), Box<dyn Error>> {
+fn test_extension(context: PluginContext) -> anyhow::Result<()> {
     let _ = ReaperTest::setup(context, "test_action");
     Ok(())
 }

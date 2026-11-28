@@ -62,6 +62,7 @@ pub(super) struct RenderJobDefinition {
     pub(super) use_source_window: bool,
     pub(super) video_codec: String,
     pub(super) audio_codec: String,
+    pub(super) use_video_audio: bool,
 }
 
 #[derive(Debug)]
@@ -401,12 +402,24 @@ fn build_ffmpeg_command(job: &RenderJobDefinition) -> anyhow::Result<(Command, S
     args.extend([
         "-i".to_string(),
         job.input_video_path.to_string_lossy().to_string(),
-        "-i".to_string(),
-        job.render_target.path.to_string_lossy().to_string(),
+    ]);
+
+    if !job.use_video_audio {
+        args.extend([
+            "-i".to_string(),
+            job.render_target.path.to_string_lossy().to_string(),
+        ]);
+    }
+
+    args.extend([
         "-map".to_string(),
         "0:v:0".to_string(),
         "-map".to_string(),
-        "1:a:0".to_string(),
+        if job.use_video_audio {
+            "0:a:0".to_string()
+        } else {
+            "1:a:0".to_string()
+        },
         "-c:v".to_string(),
         job.video_codec.clone(),
     ]);
@@ -425,8 +438,13 @@ fn build_ffmpeg_command(job: &RenderJobDefinition) -> anyhow::Result<(Command, S
         args.extend(["-crf".to_string(), "15".to_string()]);
     }
 
-    args.extend(["-c:a".to_string(), job.audio_codec.clone()]);
-    if job.audio_codec == "aac" {
+    let audio_codec = if job.use_video_audio {
+        "copy"
+    } else {
+        job.audio_codec.as_str()
+    };
+    args.extend(["-c:a".to_string(), audio_codec.to_string()]);
+    if audio_codec == "aac" {
         args.extend(["-b:a".to_string(), "384K".to_string()]);
     }
 
@@ -445,4 +463,59 @@ fn render_target_name(path: &PathBuf) -> String {
         .and_then(|stem| stem.to_str())
         .map(|stem| stem.to_string())
         .unwrap_or_else(|| "<unnamed>".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use rea_rs::{Duration, SourceOffset};
+
+    use super::*;
+    use crate::ffmpeg_new::render_targets::{AvailbleForRender, RenderTarget};
+
+    fn job(use_video_audio: bool) -> RenderJobDefinition {
+        RenderJobDefinition {
+            render_target: RenderTarget {
+                path: PathBuf::from("render.wav"),
+                video_source: Some(PathBuf::from("source.mp4")),
+                stretch_ratio: 1.0,
+                availble_for_render: AvailbleForRender::Ok,
+                duration: Duration::zero(),
+                source_offset: SourceOffset::from_secs_f64(0.0),
+            },
+            output_path: PathBuf::from("output.mp4"),
+            input_video_path: PathBuf::from("source.mp4"),
+            use_source_window: false,
+            video_codec: "libx264".to_string(),
+            audio_codec: "aac".to_string(),
+            use_video_audio,
+        }
+    }
+
+    fn args(job: &RenderJobDefinition) -> Vec<String> {
+        let (command, _) = build_ffmpeg_command(job).unwrap();
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn uses_and_copies_audio_from_video_without_rendered_audio_input() {
+        let args = args(&job(true));
+
+        assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), 1);
+        assert!(args.windows(2).any(|pair| pair == ["-map", "0:a:0"]));
+        assert!(args.windows(2).any(|pair| pair == ["-c:a", "copy"]));
+        assert!(!args.iter().any(|arg| arg == "render.wav"));
+        assert!(!args.iter().any(|arg| arg == "aac"));
+    }
+
+    #[test]
+    fn keeps_rendered_audio_input_when_video_audio_is_disabled() {
+        let args = args(&job(false));
+
+        assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), 2);
+        assert!(args.windows(2).any(|pair| pair == ["-map", "1:a:0"]));
+        assert!(args.windows(2).any(|pair| pair == ["-c:a", "aac"]));
+    }
 }

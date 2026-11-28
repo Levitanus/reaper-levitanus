@@ -2,7 +2,7 @@ use log::{log, Level};
 use rea_rs::{
     // keys::{FVirt, KeyBinding, VKeys},
     // IntEnum,
-    PluginContext,
+    ActionHook, ActionKind, PluginContext,
     Reaper,
 };
 use rea_rs_macros::reaper_extension_plugin;
@@ -16,10 +16,8 @@ use reaper_levitanus::{
     },
 };
 
-use std::error::Error;
-
 #[reaper_extension_plugin]
-fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
+fn plugin_main(context: PluginContext) -> anyhow::Result<()> {
     env_logger::init();
     log!(Level::Info, "reaper_levitanus extension... ");
     Reaper::init_global(context);
@@ -28,7 +26,11 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_NORM_TAKES",
         "normalize_all_takes_on_selected_items",
-        |_: i32| normalize_all_takes_on_selected_items(false.into()),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            normalize_all_takes_on_selected_items(false.into())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -38,7 +40,11 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_NORM_TAKES_CM_GN",
         "normalize_all_takes_on_selected_items (common gain)",
-        |_: i32| normalize_all_takes_on_selected_items(true.into()),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            normalize_all_takes_on_selected_items(true.into())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -52,7 +58,10 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_FFMPEG_GUI",
         "ffmpeg GUI",
-        |_: i32| ffmpeg_gui(),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            ffmpeg_gui().map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -63,7 +72,10 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_OTIO_EXPORT",
         "export OTIO timelines",
-        |_: i32| export_otio_project(),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            export_otio_project().map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -74,7 +86,11 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_OTIO_FPS_MEDIAN",
         "set OTIO FPS to median",
-        |_: i32| set_project_fps(OtioFpsPolicy::MedianVideo),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            set_project_fps(OtioFpsPolicy::MedianVideo)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -85,7 +101,11 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_OTIO_FPS_PROJECT",
         "set OTIO FPS to Project FPS",
-        |_: i32| set_project_fps(OtioFpsPolicy::Project),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            set_project_fps(OtioFpsPolicy::Project)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -96,7 +116,11 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_OTIO_FPS_FIRST_VIDEO",
         "set OTIO FPS to first video in timeline",
-        |_: i32| set_project_fps(OtioFpsPolicy::FirstVideo),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            set_project_fps(OtioFpsPolicy::FirstVideo)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {
@@ -107,7 +131,10 @@ fn plugin_main(context: PluginContext) -> Result<(), Box<dyn Error>> {
     let res = rpr.register_action(
         "LEVITANUS_OTIO_YOUTUBE_TIMECODES",
         "export YouTube timecodes from markers",
-        |_: i32| export_youtube_timecodes(),
+        ActionKind::NotToggleable,
+        |_: &mut ActionHook| {
+            export_youtube_timecodes().map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     );
     match res {

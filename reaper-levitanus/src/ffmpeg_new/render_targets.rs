@@ -3,8 +3,7 @@ use std::{collections::HashSet, path::PathBuf};
 use anyhow::anyhow;
 use log::debug;
 use rea_rs::{
-    project_info::{BoundsMode, RenderMode},
-    Duration, Position, Project, SoloMode, SourceOffset,
+    BoundsMode, Duration, Position, Project, RenderMode, SoloMode, SourceOffset,
 };
 
 pub(super) const DEFAULT_RENDER_TARGETS_BUF_SIZE: usize = 1024;
@@ -106,28 +105,28 @@ fn build_render_target_from_plan(
 
     for track_idx in tracks_for_scope(pr, &plan.scope) {
         let track = pr
-            .get_track(track_idx)
+            .get_track(track_idx)?
             .ok_or_else(|| anyhow!("can not get track with index {track_idx}"))?;
 
-        for item_idx in 0..track.n_items() {
+        for item_idx in 0..track.n_items()? {
             let item = track
-                .get_item(item_idx)
+                .get_item(item_idx)?
                 .ok_or_else(|| anyhow!("can not get item {item_idx} on track {track_idx}"))?;
 
-            if item.is_muted() {
+            if item.is_muted()? {
                 continue;
             }
 
-            let take = item.active_take();
-            let Some(source) = take.source() else {
+            let take = item.active_take()?;
+            let Some(source) = take.source()? else {
                 continue;
             };
-            if source.type_string() != "VIDEO" {
+            if source.type_string()? != "VIDEO" {
                 continue;
             }
 
-            let item_start = item.position().with_precision(TIMELINE_PRECISION);
-            let item_end = item.end_position().with_precision(TIMELINE_PRECISION);
+            let item_start = item.position()?.with_precision(TIMELINE_PRECISION);
+            let item_end = item.end_position()?.with_precision(TIMELINE_PRECISION);
 
             if item_start >= bound_end || item_end <= bound_start {
                 continue;
@@ -149,19 +148,19 @@ fn build_render_target_from_plan(
 				);
                 return Ok(RenderTarget {
                     path: plan.render_target.clone(),
-                    video_source: Some(source.filename()),
-                    stretch_ratio: take.play_rate().into(),
+                    video_source: Some(source.filename()?),
+                    stretch_ratio: take.play_rate()?.into(),
                     availble_for_render: AvailbleForRender::OutOfBounds(out_of_bounds),
                     duration,
-                    source_offset: take.start_offset(),
+                    source_offset: take.start_offset()?,
                 });
             }
 
-            let source_offset = take.start_offset() + (bound_start - item.position()).as_duration();
+            let source_offset = take.start_offset()? + (bound_start - item.position()?).as_duration();
             return Ok(RenderTarget {
                 path: plan.render_target.clone(),
-                video_source: Some(source.filename()),
-                stretch_ratio: take.play_rate().into(),
+                video_source: Some(source.filename()?),
+                stretch_ratio: take.play_rate()?.into(),
                 availble_for_render: AvailbleForRender::Ok,
                 duration,
                 source_offset,
@@ -183,7 +182,7 @@ fn build_render_target_plan(
     pr: &mut Project,
     render_targets_buf_size: usize,
 ) -> anyhow::Result<RenderTargetsPlan> {
-    let settings = pr.get_render_settings();
+    let settings = pr.get_render_settings()?;
     let bounds = collect_render_bounds(pr)?;
     pr.set_string_param_size(render_targets_buf_size);
     let targets = pr
@@ -337,14 +336,14 @@ fn build_render_matrix_plan(
 }
 
 fn collect_render_bounds(pr: &Project) -> anyhow::Result<Vec<RenderBound>> {
-    match pr.get_render_bounds_mode() {
+    match pr.get_render_bounds_mode()? {
         BoundsMode::EntireProject => Ok(vec![RenderBound {
             start: Position::from(0.0),
-            end: pr.length().into(),
+            end: pr.length()?.into(),
             rendered_tracks: Vec::new(),
         }]),
         BoundsMode::Custom => {
-            let (start, end) = pr.get_render_bounds();
+            let (start, end) = pr.get_render_bounds()?;
             Ok(vec![RenderBound {
                 start,
                 end,
@@ -364,8 +363,8 @@ fn collect_render_bounds(pr: &Project) -> anyhow::Result<Vec<RenderBound>> {
             let mut bounds = pr
                 .iter_selected_items()
                 .map(|item| RenderBound {
-                    start: item.position(),
-                    end: item.end_position(),
+                    start: item.position().unwrap(),
+                    end: item.end_position().unwrap(),
                     rendered_tracks: Vec::new(),
                 })
                 .collect::<Vec<_>>();
@@ -384,42 +383,42 @@ fn collect_render_bounds(pr: &Project) -> anyhow::Result<Vec<RenderBound>> {
 fn collect_region_bounds(pr: &Project, selected_only: bool) -> Vec<RenderBound> {
     pr.iter_markers_and_regions()
         .filter(|r| r.is_region)
-        .filter(|r| !selected_only || r.is_selected(pr))
+        .filter(|r| !selected_only || r.is_selected(pr).expect("can not get selected"))
         .map(|region| RenderBound {
             start: region.position,
             end: region.rgn_end,
             rendered_tracks: region
                 .iter_rendered_tracks(pr)
-                .map(|tr| (tr.index(), tr.name()))
+                .map(|tr| (tr.index().unwrap(), tr.name().unwrap()))
                 .collect(),
         })
         .collect()
 }
 
 fn collect_active_track_indices(pr: &Project) -> Vec<usize> {
-    let any_solo = pr.any_track_solo();
+    let any_solo = pr.any_track_solo().unwrap();
     pr.iter_tracks()
-        .filter(|tr| !tr.muted())
-        .filter(|tr| !any_solo || tr.solo() != SoloMode::NotSoloed)
-        .map(|tr| tr.index())
+        .filter(|tr| !tr.muted().unwrap())
+        .filter(|tr| !any_solo || tr.solo().unwrap() != SoloMode::NotSoloed)
+        .map(|tr| tr.index().unwrap())
         .collect()
 }
 
 fn collect_stem_tracks(pr: &Project) -> Vec<(usize, String)> {
     let selected = pr
         .iter_selected_tracks()
-        .map(|tr| tr.index())
+        .map(|tr| tr.index().unwrap())
         .collect::<HashSet<_>>();
     if selected.is_empty() {
         return Vec::new();
     }
 
-    let any_solo = pr.any_track_solo();
+    let any_solo = pr.any_track_solo().unwrap();
     pr.iter_tracks()
-        .filter(|tr| selected.contains(&tr.index()))
-        .filter(|tr| !tr.muted())
-        .filter(|tr| !any_solo || tr.solo() != SoloMode::NotSoloed)
-        .map(|tr| (tr.index(), tr.name()))
+        .filter(|tr| selected.contains(&tr.index().unwrap()))
+        .filter(|tr| !tr.muted().unwrap())
+        .filter(|tr| !any_solo || tr.solo().unwrap() != SoloMode::NotSoloed)
+        .map(|tr| (tr.index().unwrap(), tr.name().unwrap()))
         .collect()
 }
 
@@ -427,11 +426,13 @@ fn tracks_for_scope(pr: &Project, scope: &TargetTrackScope) -> Vec<usize> {
     match scope {
         TargetTrackScope::MasterMix => collect_active_track_indices(pr),
         TargetTrackScope::Stem(track_idx) => {
-            let any_solo = pr.any_track_solo();
-            let Some(track) = pr.get_track(*track_idx) else {
+            let any_solo = pr.any_track_solo().unwrap();
+            let Some(track) = pr.get_track(*track_idx).unwrap() else {
                 return Vec::new();
             };
-            if track.muted() || (any_solo && track.solo() == SoloMode::NotSoloed) {
+            if track.muted().unwrap()
+                || (any_solo && track.solo().unwrap() == SoloMode::NotSoloed)
+            {
                 Vec::new()
             } else {
                 vec![*track_idx]

@@ -9,8 +9,8 @@ use anyhow::anyhow;
 use log::{info, warn};
 use rea_rs::{
 	ExtState,
-	project_info::{BoundsMode, RenderMode},
-	CommandId, MessageBoxType, MessageBoxValue, Position, Project, Reaper, SoloMode, Take,
+	BoundsMode, CommandId, MessageBoxType, MessageBoxValue, Position, Project, Reaper, RenderMode,
+	SoloMode, Take,
 };
 use thiserror::Error;
 use serde::{Deserialize, Serialize};
@@ -201,6 +201,7 @@ struct VideoSlice {
 	timeline_end: f64,
 	source_start: f64,
 	source_end: f64,
+	source_timecode_offset: f64,
 	enabled: bool,
 	source_fps: Option<f64>,
 }
@@ -327,7 +328,7 @@ pub fn export_otio_project() -> Result<(), Box<dyn Error>> {
 
 		let timeline_name = format!(
 			"{} [{}]",
-			pr.name(),
+			pr.name()?,
 			plan.render_target
 				.file_name()
 				.and_then(|f| f.to_str())
@@ -413,8 +414,8 @@ pub fn set_project_fps(policy: OtioFpsPolicy) -> Result<(), Box<dyn Error>> {
 		true,
 		&pr,
 		None,
-	);
-	state.set(policy);
+	)?;
+	state.set(policy)?;
 	Ok(())
 }
 
@@ -426,12 +427,12 @@ fn get_project_fps_policy(pr: &Project) -> OtioFpsPolicy {
 		true,
 		pr,
 		None,
-	);
+	).unwrap();
 	state.get().ok().flatten().unwrap_or_default()
 }
 
 fn build_render_target_plan(pr: &Project) -> anyhow::Result<Vec<RenderTargetPlan>> {
-	let settings = pr.get_render_settings();
+	let settings = pr.get_render_settings()?;
 	let bounds = collect_render_bounds(pr)?;
 	let targets = pr
 		.get_render_targets()
@@ -537,15 +538,15 @@ fn build_render_matrix_plan(bounds: &[RenderBound], targets: &[PathBuf]) -> anyh
 }
 
 fn collect_render_bounds(pr: &Project) -> anyhow::Result<Vec<RenderBound>> {
-	let mode = pr.get_render_bounds_mode();
+	let mode = pr.get_render_bounds_mode()?;
 	match mode {
 		BoundsMode::EntireProject => Ok(vec![RenderBound {
 			start: Position::from(0.0),
-			end: pr.length().into(),
+			end: pr.length()?.into(),
 			rendered_tracks: Vec::new(),
 		}]),
 		BoundsMode::Custom => {
-			let (start, end) = pr.get_render_bounds();
+			let (start, end) = pr.get_render_bounds()?;
 			Ok(vec![RenderBound {
 				start,
 				end,
@@ -565,8 +566,8 @@ fn collect_render_bounds(pr: &Project) -> anyhow::Result<Vec<RenderBound>> {
 			let mut bounds = pr
 				.iter_selected_items()
 				.map(|item| RenderBound {
-					start: item.position(),
-					end: item.end_position(),
+					start: item.position().unwrap(),
+					end: item.end_position().unwrap(),
 					rendered_tracks: Vec::new(),
 				})
 				.collect::<Vec<_>>();
@@ -585,11 +586,11 @@ fn collect_render_bounds(pr: &Project) -> anyhow::Result<Vec<RenderBound>> {
 fn collect_region_bounds(pr: &Project, selected_only: bool) -> Vec<RenderBound> {
 	pr.iter_markers_and_regions()
 		.filter(|r| r.is_region)
-		.filter(|r| !selected_only || r.is_selected(pr))
+		.filter(|r| !selected_only || r.is_selected(pr).unwrap())
 		.map(|region| {
 			let rendered_tracks = region
 				.iter_rendered_tracks(pr)
-				.map(|tr| (tr.index(), tr.name()))
+				.map(|tr| (tr.index().unwrap(), tr.name().unwrap()))
 				.collect::<Vec<_>>();
 			RenderBound {
 				start: region.position,
@@ -601,31 +602,31 @@ fn collect_region_bounds(pr: &Project, selected_only: bool) -> Vec<RenderBound> 
 }
 
 fn collect_active_track_indices(pr: &Project) -> Vec<usize> {
-	let any_solo = pr.any_track_solo();
+	let any_solo = pr.any_track_solo().unwrap();
 	pr.iter_tracks()
 		.rev()
-		.filter(|tr| !tr.muted())
-		.filter(|tr| !any_solo || tr.solo() != SoloMode::NotSoloed)
-		.map(|tr| tr.index())
+		.filter(|tr| !tr.muted().unwrap())
+		.filter(|tr| !any_solo || tr.solo().unwrap() != SoloMode::NotSoloed)
+		.map(|tr| tr.index().unwrap())
 		.collect()
 }
 
 fn collect_stem_tracks(pr: &Project) -> Vec<(usize, String)> {
 	let selected = pr
 		.iter_selected_tracks()
-		.map(|tr| tr.index())
+		.map(|tr| tr.index().unwrap())
 		.collect::<HashSet<_>>();
 	if selected.is_empty() {
 		return Vec::new();
 	}
 
-	let any_solo = pr.any_track_solo();
+	let any_solo = pr.any_track_solo().unwrap();
 	pr.iter_tracks()
 		.rev()
-		.filter(|tr| selected.contains(&tr.index()))
-		.filter(|tr| !tr.muted())
-		.filter(|tr| !any_solo || tr.solo() != SoloMode::NotSoloed)
-		.map(|tr| (tr.index(), tr.name()))
+		.filter(|tr| selected.contains(&tr.index().unwrap()))
+		.filter(|tr| !tr.muted().unwrap())
+		.filter(|tr| !any_solo || tr.solo().unwrap() != SoloMode::NotSoloed)
+		.map(|tr| (tr.index().unwrap(), tr.name().unwrap()))
 		.collect()
 }
 
@@ -679,53 +680,58 @@ fn collect_video_slices(pr: &Project, plan: &RenderTargetPlan) -> anyhow::Result
 
 	let mut slices = Vec::new();
 	let mut fps_cache: HashMap<PathBuf, Option<f64>> = HashMap::new();
+	let mut timecode_cache: HashMap<PathBuf, Option<f64>> = HashMap::new();
 	for track_idx in tracks {
 		let track = pr
 			.get_track(track_idx)
+			?
 			.ok_or_else(|| anyhow!("can not get track with index {track_idx}"))?;
+		let track_name_value = track.name()?;
 		let track_name = format!(
 			"{:02} {}",
 			track_idx + 1,
-			if track.name().is_empty() {
+			if track_name_value.is_empty() {
 				"Track".to_string()
 			} else {
-				track.name()
+				track_name_value
 			}
 		);
 
-		for item_idx in 0..track.n_items() {
+		for item_idx in 0..track.n_items()? {
 			let item = track
 				.get_item(item_idx)
+				?
 				.ok_or_else(|| anyhow!("can not get item {item_idx} on track {track_idx}"))?;
-			if item.is_muted() {
+			if item.is_muted()? {
 				continue;
 			}
-			let take = item.active_take();
-			let Some(source) = take.source() else {
+			let take = item.active_take()?;
+			let Some(source) = take.source()? else {
 				continue;
 			};
-			if source.type_string() != "VIDEO" {
+			if source.type_string()? != "VIDEO" {
 				continue;
 			}
 
-			let item_start = item.position().with_precision(TIMELINE_PRECISION);
-			let item_end = item.end_position().with_precision(TIMELINE_PRECISION);
+			let item_position = item.position()?;
+			let item_start = item_position.with_precision(TIMELINE_PRECISION);
+			let item_end = item.end_position()?.with_precision(TIMELINE_PRECISION);
 			if item_start >= bound_end || item_end <= bound_start {
 				continue;
 			}
 
 			let clipped_start = if item_start > bound_start { item_start } else { bound_start };
 			let clipped_end = if item_end < bound_end { item_end } else { bound_end };
-			let item_len = item.length().as_secs_f64();
+			let item_len = item.length()?.as_secs_f64();
 
-			let local_start = (clipped_start - item.position()).as_duration().as_secs_f64();
-			let local_end = (clipped_end - item.position()).as_duration().as_secs_f64();
+			let local_start = (clipped_start - item_position).as_duration().as_secs_f64();
+			let local_end = (clipped_end - item_position).as_duration().as_secs_f64();
 			if local_end <= local_start {
 				continue;
 			}
 
-			let stretch_points = build_stretch_points(&take, item_len);
-			let file = source.filename();
+			let stretch_points = build_stretch_points(&take, item_len)?;
+			let file = source.filename()?;
 			let source_fps = match fps_cache.get(&file) {
 				Some(v) => *v,
 				None => {
@@ -734,12 +740,21 @@ fn collect_video_slices(pr: &Project, plan: &RenderTargetPlan) -> anyhow::Result
 					v
 				}
 			};
+			let source_timecode_offset = match timecode_cache.get(&file) {
+				Some(v) => *v,
+				None => {
+					let v = probe_video_timecode_offset(&file);
+					timecode_cache.insert(file.clone(), v);
+					v
+				}
+			}
+			.unwrap_or(0.0);
 
 			for segment in segment_item_by_stretch(
 				&stretch_points,
 				local_start,
 				local_end,
-				item.position().as_duration().as_secs_f64(),
+				item_position.as_duration().as_secs_f64(),
 				bound_start.as_duration().as_secs_f64(),
 			) {
 				if segment.timeline_end <= segment.timeline_start {
@@ -752,6 +767,7 @@ fn collect_video_slices(pr: &Project, plan: &RenderTargetPlan) -> anyhow::Result
 					timeline_end: segment.timeline_end,
 					source_start: segment.source_start,
 					source_end: segment.source_end,
+					source_timecode_offset,
 					enabled: true,
 					source_fps,
 				});
@@ -781,15 +797,16 @@ struct Segment {
 	source_end: f64,
 }
 
-fn build_stretch_points(take: &Take<rea_rs::Immutable>, item_len: f64) -> Vec<StretchPoint> {
-	let play_rate: f64 = take.play_rate().into();
+fn build_stretch_points(take: &Take, item_len: f64) -> anyhow::Result<Vec<StretchPoint>> {
+	let play_rate: f64 = take.play_rate()?.into();
+	let start_offset = take.start_offset()?.as_secs_f64();
 	let mut points = Vec::new();
 	points.push(StretchPoint {
 		item_pos: 0.0,
-		source_pos: take.start_offset().as_secs_f64(),
+		source_pos: start_offset,
 	});
 
-	let mut markers = get_take_stretch_markers(take)
+	let mut markers = get_take_stretch_markers(take)?
 		.into_iter()
 		.filter(|(pos, _)| *pos > 0.0 && *pos < item_len)
 		.collect::<Vec<_>>();
@@ -803,25 +820,25 @@ fn build_stretch_points(take: &Take<rea_rs::Immutable>, item_len: f64) -> Vec<St
 
 	let last = points.last().copied().unwrap_or(StretchPoint {
 		item_pos: 0.0,
-		source_pos: take.start_offset().as_secs_f64(),
+		source_pos: start_offset,
 	});
 	points.push(StretchPoint {
 		item_pos: item_len,
 		source_pos: last.source_pos + (item_len - last.item_pos) * play_rate,
 	});
-	points
+	Ok(points)
 }
 
-fn get_take_stretch_markers(take: &Take<rea_rs::Immutable>) -> Vec<(f64, f64)> {
-	take
-		.iter_stretch_markers()
+fn get_take_stretch_markers(take: &Take) -> anyhow::Result<Vec<(f64, f64)>> {
+	Ok(take
+	.iter_stretch_markers()?
 		.map(|marker| {
 			(
-				marker.position.as_duration().as_secs_f64(),
+			marker.position.as_duration().as_secs_f64(),
 				marker.source_position.as_secs_f64(),
 			)
 		})
-		.collect()
+	.collect())
 }
 
 fn segment_item_by_stretch(
@@ -952,7 +969,10 @@ fn slice_to_otio_clip(slice: &VideoSlice, otio_rate: f64) -> anyhow::Result<Clip
 	let serialized_duration = serialized_duration.max(min_clip_duration);
 
 	let source_range = TimeRange::new(
-		otio_time_from_seconds(slice.source_start, otio_rate),
+		otio_time_from_seconds(
+			source_time_with_timecode(slice.source_start, slice.source_timecode_offset),
+			otio_rate,
+		),
 		otio_time_from_seconds(serialized_duration, otio_rate),
 	)?;
 	let media = ExternalReference::new(path_to_target_url(&slice.file));
@@ -1066,6 +1086,10 @@ fn otio_time_from_seconds(seconds: f64, rate: f64) -> RationalTime {
 	RationalTime::new(value, rate)
 }
 
+fn source_time_with_timecode(source_seconds: f64, timecode_offset: f64) -> f64 {
+	source_seconds + timecode_offset
+}
+
 fn quantize_otio_frame_value(value: f64) -> f64 {
 	let rounded = (value * OTIO_FRAME_VALUE_PRECISION).round() / OTIO_FRAME_VALUE_PRECISION;
 	if rounded == -0.0 { 0.0 } else { rounded }
@@ -1166,6 +1190,102 @@ fn probe_video_fps(file: &Path) -> Option<f64> {
 	None
 }
 
+fn probe_video_timecode_offset(file: &Path) -> Option<f64> {
+	let path = file.to_str()?;
+	let output = Command::new("ffprobe")
+		.args([
+			"-v",
+			"error",
+			"-show_entries",
+			"stream=codec_type,avg_frame_rate,r_frame_rate:stream_tags=timecode:format_tags=timecode",
+			"-of",
+			"json",
+			path,
+		])
+		.output()
+		.ok()?;
+	if !output.status.success() {
+		return None;
+	}
+
+	let probe: Value = serde_json::from_slice(&output.stdout).ok()?;
+	let streams = probe.get("streams")?.as_array()?;
+	let video_stream = streams
+		.iter()
+		.find(|stream| stream.get("codec_type").and_then(Value::as_str) == Some("video"))?;
+	let rate = video_stream
+		.get("avg_frame_rate")
+		.and_then(Value::as_str)
+		.and_then(parse_fps_fraction)
+		.or_else(|| {
+			video_stream
+				.get("r_frame_rate")
+				.and_then(Value::as_str)
+				.and_then(parse_fps_fraction)
+		})?;
+	let timecode = streams
+		.iter()
+		.filter_map(|stream| stream.get("tags").and_then(Value::as_object))
+		.find_map(|tags| tags.get("timecode").and_then(Value::as_str))
+		.or_else(|| {
+			probe
+				.get("format")?
+				.get("tags")?
+				.get("timecode")?
+				.as_str()
+		})?;
+
+	parse_timecode_offset(timecode, rate)
+}
+
+fn probe_video_timecode_offset_cached(
+	target_url: &str,
+	timecode_cache: &mut HashMap<String, Option<f64>>,
+) -> Option<f64> {
+	if let Some(cached) = timecode_cache.get(target_url) {
+		return *cached;
+	}
+
+	let path = media_path_from_target_url(target_url);
+	let offset = probe_video_timecode_offset(&path);
+	timecode_cache.insert(target_url.to_string(), offset);
+	offset
+}
+
+fn parse_timecode_offset(timecode: &str, rate: f64) -> Option<f64> {
+	if !rate.is_finite() || rate <= 0.0 {
+		return None;
+	}
+	let fields = timecode
+		.split([':', ';'])
+		.map(str::parse::<u64>)
+		.collect::<Result<Vec<_>, _>>()
+		.ok()?;
+	if fields.len() != 4 || fields[1] >= 60 || fields[2] >= 60 {
+		return None;
+	}
+
+	let nominal_rate = rate.round() as u64;
+	if nominal_rate == 0 || fields[3] >= nominal_rate {
+		return None;
+	}
+	let total_minutes = fields[0] * 60 + fields[1];
+	let total_seconds = fields[0] * 3600 + fields[1] * 60 + fields[2];
+	let mut frame_count = total_seconds * nominal_rate + fields[3];
+	if timecode.contains(';') && (rate - 30_000.0 / 1_001.0).abs() < 0.01 {
+		if fields[1] % 10 != 0 && fields[2] == 0 && fields[3] < 2 {
+			return None;
+		}
+		frame_count = frame_count.saturating_sub(2 * (total_minutes - total_minutes / 10));
+	} else if timecode.contains(';') && (rate - 60_000.0 / 1_001.0).abs() < 0.01 {
+		if fields[1] % 10 != 0 && fields[2] == 0 && fields[3] < 4 {
+			return None;
+		}
+		frame_count = frame_count.saturating_sub(4 * (total_minutes - total_minutes / 10));
+	}
+	Some(frame_count as f64 / rate)
+}
+
 fn parse_fps_fraction(value: &str) -> Option<f64> {
 	if value.is_empty() || value == "0/0" {
 		return None;
@@ -1183,18 +1303,20 @@ fn parse_fps_fraction(value: &str) -> Option<f64> {
 
 fn patch_otio_for_kdenlive(value: &mut Value) {
 	let mut duration_cache: HashMap<String, Option<f64>> = HashMap::new();
-	patch_otio_for_kdenlive_inner(value, &mut duration_cache);
+	let mut timecode_cache: HashMap<String, Option<f64>> = HashMap::new();
+	patch_otio_for_kdenlive_inner(value, &mut duration_cache, &mut timecode_cache);
 	reorder_otio_keys_like_library_export(value);
 }
 
 fn patch_otio_for_kdenlive_inner(
 	value: &mut Value,
 	duration_cache: &mut HashMap<String, Option<f64>>,
+	timecode_cache: &mut HashMap<String, Option<f64>>,
 ) {
 	match value {
 		Value::Array(arr) => {
 			for v in arr {
-				patch_otio_for_kdenlive_inner(v, duration_cache);
+				patch_otio_for_kdenlive_inner(v, duration_cache, timecode_cache);
 			}
 		}
 		Value::Object(map) => {
@@ -1264,6 +1386,11 @@ fn patch_otio_for_kdenlive_inner(
 								.get("target_url")
 								.and_then(Value::as_str)
 							{
+								let timecode_offset = probe_video_timecode_offset_cached(
+									target_url,
+									timecode_cache,
+								)
+								.unwrap_or(0.0);
 								if let Some(duration_secs) =
 									probe_media_duration_cached(target_url, duration_cache)
 								{
@@ -1273,7 +1400,7 @@ fn patch_otio_for_kdenlive_inner(
 											"OTIO_SCHEMA": "TimeRange.1",
 											"start_time": {
 												"OTIO_SCHEMA": "RationalTime.1",
-												"value": 0.0,
+													"value": quantize_otio_frame_value(timecode_offset * clip_rate),
 												"rate": clip_rate,
 											},
 											"duration": {
@@ -1300,7 +1427,7 @@ fn patch_otio_for_kdenlive_inner(
 			}
 
 			for v in map.values_mut() {
-				patch_otio_for_kdenlive_inner(v, duration_cache);
+				patch_otio_for_kdenlive_inner(v, duration_cache, timecode_cache);
 			}
 		}
 		_ => {}
@@ -1560,4 +1687,33 @@ fn clip_name(path: &Path) -> String {
 		.and_then(|v| v.to_str())
 		.map(String::from)
 		.unwrap_or_else(|| "clip".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{parse_timecode_offset, source_time_with_timecode};
+
+	#[test]
+	fn parses_embedded_timecode_with_video_frame_rate() {
+		assert_eq!(
+			parse_timecode_offset("20:03:00:12", 25.0),
+			Some(72_180.48)
+		);
+		assert_eq!(parse_timecode_offset("00:00:13:11", 25.0), Some(13.44));
+	}
+
+	#[test]
+	fn parses_drop_frame_timecode() {
+		let offset = parse_timecode_offset("00:01:00;02", 30_000.0 / 1_001.0).unwrap();
+		assert!((offset - 1_800.0 / (30_000.0 / 1_001.0)).abs() < 1e-9);
+		assert_eq!(
+			parse_timecode_offset("00:01:00;00", 30_000.0 / 1_001.0),
+			None
+		);
+	}
+
+	#[test]
+	fn offsets_source_time_by_embedded_timecode() {
+		assert_eq!(source_time_with_timecode(12.5, 72_000.0), 72_012.5);
+	}
 }

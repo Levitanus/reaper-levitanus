@@ -2,7 +2,7 @@ use std::error::Error;
 
 use int_enum::IntEnum;
 use log::{debug, info};
-use rea_rs::Reaper;
+use rea_rs::{ActionHook, ActionKind, Reaper};
 use regex::Regex;
 
 pub fn register_envelope_actions(rpr: &mut Reaper) -> Result<(), Box<dyn Error>> {
@@ -18,73 +18,103 @@ pub fn register_envelope_actions(rpr: &mut Reaper) -> Result<(), Box<dyn Error>>
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_OFF",
         "Take Pitch envelope snap OFF (Levitanus)",
-        move |_| envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Off), snap_re.clone()),
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
+            envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Off), snap_re.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_DEFAULT",
         "Take Pitch envelope snap DEFAULT (Levitanus)",
-        move |_| {
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
             envelope_snap_range(
                 EnvelopeChange::Snap(EnvelopeSnap::Default),
                 snap_def.clone(),
             )
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
         },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_SEMITONE",
         "Take Pitch envelope snap SEMITONE (Levitanus)",
-        move |_| {
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
             envelope_snap_range(
                 EnvelopeChange::Snap(EnvelopeSnap::Semitone),
                 snap_semi.clone(),
             )
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
         },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_50_CENTS",
         "Take Pitch envelope snap 50 CENTS (Levitanus)",
-        move |_| envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents50), snap_50.clone()),
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
+            envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents50), snap_50.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_25_CENTS",
         "Take Pitch envelope snap 25 CENTS (Levitanus)",
-        move |_| envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents25), snap_25.clone()),
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
+            envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents25), snap_25.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_10_CENTS",
         "Take Pitch envelope snap 10 CENTS (Levitanus)",
-        move |_| envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents10), snap_10.clone()),
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
+            envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents10), snap_10.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_5_CENTS",
         "Take Pitch envelope snap 5 CENTS (Levitanus)",
-        move |_| envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents5), snap_5.clone()),
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
+            envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cents5), snap_5.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_SNAP_1_CENT",
         "Take Pitch envelope snap 1 CENT (Levitanus)",
-        move |_| envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cent), snap_1.clone()),
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
+            envelope_snap_range(EnvelopeChange::Snap(EnvelopeSnap::Cent), snap_1.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+        },
         None,
     )?;
     rpr.register_action(
         "LEVITANUS_PITCHEVN_RANGE",
         "Set Take Pitch envelope range (Levitanus)",
-        move |_| {
+        ActionKind::NotToggleable,
+        move |_: &mut ActionHook| {
             let rpr = Reaper::get();
             let resp =
                 rpr.get_user_inputs("Enter pitch envelope range", vec!["positive integer"], None)?;
             let rng: u8 = resp
                 .get("positive integer")
-                .expect("no key positive integer")
+                .ok_or_else(|| anyhow::anyhow!("missing positive integer input"))?
                 .parse()?;
             envelope_snap_range(EnvelopeChange::Range(rng), range.clone())
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
         },
         None,
     )?;
@@ -93,21 +123,22 @@ pub fn register_envelope_actions(rpr: &mut Reaper) -> Result<(), Box<dyn Error>>
 
 fn envelope_snap_range(change: EnvelopeChange, re: Regex) -> Result<(), Box<dyn Error>> {
     let rpr = Reaper::get_mut();
-    let mut pr = rpr.current_project();
-    for idx in 0..pr.n_selected_items() {
-        let mut item = pr
-            .get_selected_item_mut(idx)
+    let pr = rpr.current_project();
+    for idx in 0..pr.n_selected_items()? {
+        let item = pr
+            .get_selected_item(idx)?
             .ok_or("Out of bounds of selected items")?;
-        let mut take = item.active_take_mut();
-        for env_idx in 0..take.n_envelopes() {
+        let take = item.active_take()?;
+        for env_idx in 0..take.n_envelopes()? {
             let mut env = take
-                .get_envelope_mut(env_idx)
+                .get_envelope(env_idx)?
                 .ok_or("Out of bound for envelope idx")?;
-            debug!("{}", env.name());
-            if !env.name().contains("Pitch") {
+            let name = env.name()?;
+            debug!("{}", name);
+            if !name.contains("Pitch") {
                 continue;
             }
-            let chunk = env.state_chunk();
+            let chunk = env.state_chunk()?;
             let mut new_chunk = Vec::new();
             debug!("{}", chunk);
             for line in chunk.split("\n") {

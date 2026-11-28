@@ -5,6 +5,7 @@ publish = false
 version = "0.1.0"
 
 [dependencies]
+anyhow = {workspace = true}
 env_logger = {workspace = true}
 log = {workspace = true}
 rea-rs = {workspace = true}

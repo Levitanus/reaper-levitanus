@@ -15,8 +15,8 @@ use fraction::Fraction;
 use itertools::Itertools;
 use log::{debug, error};
 use rea_rs::{
-    project_info::{BoundsMode, RenderMode},
-    ExtState, HasExtState, Mutable, Position, Project, Reaper, SoloMode, SourceOffset, Track,
+    BoundsMode, ExtState, HasExtState, Mutable, Position, Project, Reaper, RenderMode, SoloMode,
+    SourceOffset, Track,
     WithReaperPtr,
 };
 use serde::{Deserialize, Serialize};

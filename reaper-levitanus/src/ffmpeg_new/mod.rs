@@ -13,11 +13,10 @@ use std::{
 };
 
 use anyhow::anyhow;
-use log::debug;
+use log::{debug, error};
 use rea_rs::{
     gui::{self, DockableEguiWindow},
-    CommandId, ControlSurface, ExtState, MessageBoxType, MessageBoxValue, Mutable, Project,
-    Reaper, Track,
+    CommandId, ControlSurface, ExtState, MessageBoxType, MessageBoxValue, Project, Reaper, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +55,7 @@ struct GuiPersistedState {
     parallel_render: bool,
     render_workers: usize,
     use_rendered_video: bool,
+    use_video_audio: bool,
 }
 
 impl GuiPersistedState {
@@ -343,7 +343,8 @@ impl FfmpegGuiSurface {
             true,
             &pr,
             None,
-        );
+        )
+        .expect("can not load ext state");
 
         match ext_state.get() {
             Ok(Some(state)) => state,
@@ -372,11 +373,14 @@ impl FfmpegGuiSurface {
             true,
             &pr,
             None,
-        );
-        ext_state.set(gui_state);
+        )
+        .expect("can not load ext state");
+        if let Err(error) = ext_state.set(gui_state) {
+            error!("ffmpeg_new: failed to save GUI state to ExtState: {error}");
+        }
     }
 
-    fn process_gui_messages(&mut self) {
+    fn process_gui_messages(&self) {
         for msg in self.message_bus.drain_for_surface() {
             match msg {
                 GuiToSurfaceMessage::CloseRequested => {
@@ -404,7 +408,7 @@ impl FfmpegGuiSurface {
         }
     }
 
-    fn start_render(&mut self) -> anyhow::Result<()> {
+    fn start_render(&self) -> anyhow::Result<()> {
         let elements = self
             .gui_elements_state
             .lock()
@@ -424,11 +428,15 @@ impl FfmpegGuiSurface {
             return Err(anyhow!("render targets list is empty"));
         }
 
-        let missing_audio = render_targets
-            .iter()
-            .filter(|target| !target.path.exists())
-            .map(|target| target.path.clone())
-            .collect::<Vec<_>>();
+        let missing_audio = if persisted.use_video_audio {
+            Vec::new()
+        } else {
+            render_targets
+                .iter()
+                .filter(|target| !target.path.exists())
+                .map(|target| target.path.clone())
+                .collect::<Vec<_>>()
+        };
 
         if !missing_audio.is_empty() {
             let response = Reaper::get().show_message_box(
@@ -493,45 +501,38 @@ impl FfmpegGuiSurface {
                 continue;
             }
 
-            let (input_video_path, output_path, use_source_window, video_codec) =
-                if persisted.use_rendered_video {
-                    let rendered_video_path = target.path.with_extension(&muxer);
-                    if !rendered_video_path.exists() {
-                        return Err(anyhow!(
-                            "use rendered video enabled, but source video does not exist: {}",
-                            rendered_video_path.display()
-                        ));
-                    }
-                    let output_path = with_suffix_before_extension(
-                        &rendered_video_path,
-                        " new_audio",
-                        Some(&muxer),
-                    );
-                    (
-                        rendered_video_path,
-                        output_path,
-                        false,
-                        "copy".to_string(),
-                    )
-                } else {
-                    let input_video_path = target
-                        .video_source
-                        .as_ref()
-                        .ok_or_else(|| anyhow!("render target has no linked video source"))?
-                        .clone();
-                    if !input_video_path.exists() {
-                        return Err(anyhow!(
-                            "video source does not exist: {}",
-                            input_video_path.display()
-                        ));
-                    }
-                    (
-                        input_video_path,
-                        target.path.with_extension(&muxer),
-                        true,
-                        selected_video_codec.clone(),
-                    )
-                };
+            let (input_video_path, output_path, use_source_window, video_codec) = if persisted
+                .use_rendered_video
+            {
+                let rendered_video_path = target.path.with_extension(&muxer);
+                if !rendered_video_path.exists() {
+                    return Err(anyhow!(
+                        "use rendered video enabled, but source video does not exist: {}",
+                        rendered_video_path.display()
+                    ));
+                }
+                let output_path =
+                    with_suffix_before_extension(&rendered_video_path, " new_audio", Some(&muxer));
+                (rendered_video_path, output_path, false, "copy".to_string())
+            } else {
+                let input_video_path = target
+                    .video_source
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("render target has no linked video source"))?
+                    .clone();
+                if !input_video_path.exists() {
+                    return Err(anyhow!(
+                        "video source does not exist: {}",
+                        input_video_path.display()
+                    ));
+                }
+                (
+                    input_video_path,
+                    target.path.with_extension(&muxer),
+                    true,
+                    selected_video_codec.clone(),
+                )
+            };
 
             jobs.push(RenderJobDefinition {
                 render_target: target,
@@ -540,6 +541,7 @@ impl FfmpegGuiSurface {
                 use_source_window,
                 video_codec,
                 audio_codec: audio_codec.clone(),
+                use_video_audio: persisted.use_video_audio,
             });
         }
 
@@ -649,7 +651,7 @@ impl Drop for FfmpegGuiSurface {
 }
 
 impl ControlSurface for FfmpegGuiSurface {
-    fn run(&mut self) -> anyhow::Result<()> {
+    fn run(&self) -> anyhow::Result<()> {
         self.window.poll_resize();
 
         if let Ok(mut last_auto_refresh_at) = self.last_auto_refresh_at.lock() {
@@ -677,7 +679,7 @@ impl ControlSurface for FfmpegGuiSurface {
         "ffmpeg gui control surface".to_string()
     }
 
-    fn on_track_selection(&self, _track: &mut Track<Mutable>) -> anyhow::Result<()> {
+    fn on_track_selection(&self, _track: &mut Track) -> anyhow::Result<()> {
         self.enqueue_surface_operation(SurfaceOperation::RefreshRenderTargets);
         Ok(())
     }
@@ -734,6 +736,7 @@ fn ui_render_settings(
         ui.label("Render workers");
         ui.add(gui::egui::DragValue::new(&mut persisted.render_workers).range(1..=64));
         ui.checkbox(&mut persisted.use_rendered_video, "Use rendered video");
+        ui.checkbox(&mut persisted.use_video_audio, "Use video clip audio");
     });
 }
 
@@ -770,8 +773,7 @@ fn ui_render_queue_controls(
 
         ui.label(format!(
             "{}/{}",
-            elements.render_state.finished_jobs,
-            elements.render_state.total_jobs
+            elements.render_state.finished_jobs, elements.render_state.total_jobs
         ));
     });
 
@@ -863,7 +865,11 @@ fn with_suffix_before_extension(path: &Path, suffix: &str, ext: Option<&str>) ->
         .to_string();
     let extension = ext
         .map(|value| value.to_string())
-        .or_else(|| path.extension().and_then(|e| e.to_str()).map(|s| s.to_string()))
+        .or_else(|| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_string())
+        })
         .unwrap_or_default();
 
     let filename = if extension.is_empty() {
